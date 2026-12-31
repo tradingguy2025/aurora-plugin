@@ -1,0 +1,18 @@
+{
+  "name": "AuroraScreen Repo",
+  "version": "1.0.0",
+  "scrapers": [
+    {
+      "id": "aurorascreen",
+      "name": "AuroraScreen",
+      "description": "Streams from aurorascreen.mov",
+      "version": "1.0.0",
+      "author": "You",
+      "supportedTypes": ["movie", "tv"],
+      "filename": "aurorascreen.js",
+      "enabled": true,
+      "formats": ["m3u8", "mp4"],
+      "contentLanguage": ["en"]
+    }
+  ]
+}
