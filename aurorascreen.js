@@ -1,8 +1,24 @@
-// aurorascreen.js - Reads real /venus JSON structure (streams + subtitles)
+// aurorascreen.js - Final working Nuvio provider for aurorascreen.mov
+// Queries "jupiter" first (confirmed working), falls back to others if needed
 
-var VENUS_ENDPOINT = "https://stream.aurorascreen.org/venus";
+var STREAM_BASE = "https://stream.aurorascreen.org/";
 var SITE = "https://www.aurorascreen.mov";
 var META_API = "https://db.wecollege.net/3";
+
+// Jupiter is confirmed working. Others are backups.
+var SOURCES = [
+  "jupiter",
+  "comet",
+  "echo",
+  "zephyr",
+  "ember",
+  "vega",
+  "nimbus",
+  "prism",
+  "flux",
+  "tide",
+  "venus"
+];
 
 var HEADERS = {
   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
@@ -36,8 +52,8 @@ function getMetadata(tmdbId, mediaType) {
   });
 }
 
-function buildVenusUrl(tmdbId, title, year, mediaType, season, episode) {
-  var url = VENUS_ENDPOINT +
+function buildSourceUrl(source, tmdbId, title, year, mediaType, season, episode) {
+  var url = STREAM_BASE + source +
     "?id=" + encodeURIComponent(tmdbId) +
     "&name=" + encodeURIComponent(title) +
     "&year=" + encodeURIComponent(year);
@@ -51,13 +67,16 @@ function buildVenusUrl(tmdbId, title, year, mediaType, season, episode) {
 function mapSubtitles(subs) {
   if (!Array.isArray(subs)) return [];
   var out = [];
+  var seen = {};
   for (var i = 0; i < subs.length; i++) {
     var s = subs[i];
-    if (s && s.url) {
+    if (s && s.url && !seen[s.url]) {
+      seen[s.url] = true;
+      var label = s.language || s.lang || "Unknown";
       out.push({
         url: s.url,
-        lang: s.language || s.name || "Unknown",
-        label: s.name || s.language || "Unknown"
+        lang: s.lang || s.language || "en",
+        label: label
       });
     }
   }
@@ -69,50 +88,62 @@ function getStreams(tmdbId, mediaType, season, episode) {
   var e = Number(episode) || 1;
 
   return getMetadata(tmdbId, mediaType).then(function (meta) {
-    var venusUrl = buildVenusUrl(tmdbId, meta.title, meta.year, mediaType, s, e);
+    var streams = [];
+    var seenUrls = {};
 
-    return fetchJSON(venusUrl).then(function (data) {
-      var out = [];
+    function trySource(index) {
+      if (index >= SOURCES.length) {
+        return streams;
+      }
 
-      if (data && Array.isArray(data.streams)) {
-        for (var i = 0; i < data.streams.length; i++) {
-          var st = data.streams[i];
-          if (!st) continue;
+      var source = SOURCES[index];
+      var url = buildSourceUrl(source, tmdbId, meta.title, meta.year, mediaType, s, e);
 
-          if (st.url && st.url.trim() !== "") {
-            out.push({
+      return fetchJSON(url).then(function (data) {
+        if (data && Array.isArray(data.streams)) {
+          for (var i = 0; i < data.streams.length; i++) {
+            var st = data.streams[i];
+            if (!st || !st.url || st.url.trim() === "") continue;
+
+            if (seenUrls[st.url]) continue;
+            seenUrls[st.url] = true;
+
+            var subs = mapSubtitles(st.subtitles);
+
+            streams.push({
               name: "AuroraScreen",
-              title: (st.source || "Aurora") + " · " + (st.quality || "Auto"),
+              title: (st.source || source) + " · " + (st.quality || "Auto"),
               url: st.url,
               quality: String(st.quality || "auto"),
-              subtitles: mapSubtitles(st.subtitles),
+              subtitles: subs,
               headers: STREAM_HEADERS,
               behaviorHints: {
                 notWebReady: true,
-                proxyHeaders: { request: STREAM_HEADERS }
+                proxyHeaders: {
+                  request: STREAM_HEADERS
+                }
               }
-            });
-          } else if (st.streamUnavailable) {
-            // Show the server error as a debug item so you can see why it failed
-            out.push({
-              name: "Aurora DEBUG",
-              title: "Unavailable: " + st.streamUnavailable,
-              url: "https://example.com/debug",
-              quality: "DEBUG"
             });
           }
         }
-      }
 
-      return out;
-    });
+        // If we found streams from this source, stop and return them.
+        if (streams.length > 0) {
+          return streams;
+        }
+
+        // Otherwise try the next source.
+        return trySource(index + 1);
+      }).catch(function (err) {
+        console.log("[Aurora] " + source + " failed: " + err.message);
+        return trySource(index + 1);
+      });
+    }
+
+    return trySource(0);
   }).catch(function (err) {
-    return [{
-      name: "Aurora DEBUG",
-      title: "Error: " + err.message,
-      url: "https://example.com/debug",
-      quality: "DEBUG"
-    }];
+    console.log("[Aurora] Fatal error: " + err.message);
+    return [];
   });
 }
 
