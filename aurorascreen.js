@@ -1,10 +1,11 @@
-// aurorascreen.js - Final AuroraScreen provider with rich quality & subtitle details
+// aurorascreen.js - Final working Nuvio provider for aurorascreen.mov
+// Queries "jupiter" first (confirmed working), falls back to others if needed
 
 var STREAM_BASE = "https://stream.aurorascreen.org/";
 var SITE = "https://www.aurorascreen.mov";
 var META_API = "https://db.wecollege.net/3";
 
-// Jupiter is confirmed working. Others are backups if Jupiter fails.
+// Jupiter is confirmed working. Others are backups.
 var SOURCES = [
   "jupiter",
   "comet",
@@ -63,58 +64,23 @@ function buildSourceUrl(source, tmdbId, title, year, mediaType, season, episode)
   return url;
 }
 
-// Turn "2160p" into a nicer label
-function prettyQuality(q) {
-  var s = String(q || "").toLowerCase();
-  if (s.indexOf("2160") !== -1 || s.indexOf("4k") !== -1) return "2160p (4K)";
-  if (s.indexOf("1080") !== -1) return "1080p (Full HD)";
-  if (s.indexOf("720") !== -1) return "720p (HD)";
-  if (s.indexOf("480") !== -1) return "480p (SD)";
-  if (s.indexOf("360") !== -1) return "360p";
-  return q || "Auto";
-}
-
-// Convert "2160p (4K)" to number 2160 so we can sort
-function qualityNumber(q) {
-  var m = /(\d{3,4})/.exec(String(q || ""));
-  if (m) return parseInt(m[1], 10);
-  if (/4k|uhd/i.test(String(q))) return 2160;
-  return 0;
-}
-
-// Count subtitles + check if English exists
-function analyzeSubtitles(subs) {
-  var list = [];
+function mapSubtitles(subs) {
+  if (!Array.isArray(subs)) return [];
+  var out = [];
   var seen = {};
-  var english = false;
-
-  if (Array.isArray(subs)) {
-    for (var i = 0; i < subs.length; i++) {
-      var s = subs[i];
-      if (!s || !s.url) continue;
-      if (seen[s.url]) continue;
+  for (var i = 0; i < subs.length; i++) {
+    var s = subs[i];
+    if (s && s.url && !seen[s.url]) {
       seen[s.url] = true;
-
-      var langCode = s.lang || s.language || "unknown";
-      var label = s.name || s.language || s.lang || "Unknown";
-
-      if (/eng|english/i.test(langCode) || /eng|english/i.test(label)) {
-        english = true;
-      }
-
-      list.push({
+      var label = s.language || s.lang || "Unknown";
+      out.push({
         url: s.url,
-        lang: langCode,
+        lang: s.lang || s.language || "en",
         label: label
       });
     }
   }
-
-  return {
-    list: list,
-    count: list.length,
-    hasEnglish: english
-  };
+  return out;
 }
 
 function getStreams(tmdbId, mediaType, season, episode) {
@@ -127,7 +93,7 @@ function getStreams(tmdbId, mediaType, season, episode) {
 
     function trySource(index) {
       if (index >= SOURCES.length) {
-        return finalizeStreams(streams);
+        return streams;
       }
 
       var source = SOURCES[index];
@@ -138,36 +104,18 @@ function getStreams(tmdbId, mediaType, season, episode) {
           for (var i = 0; i < data.streams.length; i++) {
             var st = data.streams[i];
             if (!st || !st.url || st.url.trim() === "") continue;
+
             if (seenUrls[st.url]) continue;
             seenUrls[st.url] = true;
 
-            var subInfo = analyzeSubtitles(st.subtitles);
-            var rawQuality = st.quality || "Auto";
-            var niceQuality = prettyQuality(rawQuality);
-            var serverName = st.source || source;
-
-            var subText = subInfo.count > 0
-              ? subInfo.count + " subs" + (subInfo.hasEnglish ? " (EN✓)" : "")
-              : "no subs";
-
-            var titleLine =
-              serverName + " · " + niceQuality + " · " +
-              (st.type || "HLS").toUpperCase() + " · " + subText;
-
-            var descLine =
-              "Server: " + serverName +
-              " | Type: " + (st.type || "HLS").toUpperCase() +
-              " | Relay: Aurora" +
-              " | Subtitles: " + subInfo.count +
-              (subInfo.hasEnglish ? " (English included)" : "");
+            var subs = mapSubtitles(st.subtitles);
 
             streams.push({
               name: "AuroraScreen",
-              title: titleLine,
-              description: descLine,
+              title: (st.source || source) + " · " + (st.quality || "Auto"),
               url: st.url,
-              quality: niceQuality, // shown in Nuvio quality badge
-              subtitles: subInfo.list,
+              quality: String(st.quality || "auto"),
+              subtitles: subs,
               headers: STREAM_HEADERS,
               behaviorHints: {
                 notWebReady: true,
@@ -179,11 +127,12 @@ function getStreams(tmdbId, mediaType, season, episode) {
           }
         }
 
-        // If we already got streams from Jupiter, no need to hammer other servers.
+        // If we found streams from this source, stop and return them.
         if (streams.length > 0) {
-          return finalizeStreams(streams);
+          return streams;
         }
 
+        // Otherwise try the next source.
         return trySource(index + 1);
       }).catch(function (err) {
         console.log("[Aurora] " + source + " failed: " + err.message);
@@ -196,14 +145,6 @@ function getStreams(tmdbId, mediaType, season, episode) {
     console.log("[Aurora] Fatal error: " + err.message);
     return [];
   });
-}
-
-// Sort highest quality first
-function finalizeStreams(streams) {
-  streams.sort(function (a, b) {
-    return qualityNumber(b.quality) - qualityNumber(a.quality);
-  });
-  return streams;
 }
 
 module.exports = { getStreams: getStreams };
